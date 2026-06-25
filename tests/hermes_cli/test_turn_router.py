@@ -164,3 +164,141 @@ def test_explicit_model_override_wins():
 
     assert not decision.enabled
     assert decision.source == "explicit"
+
+
+def _dummy_cli_router(**router_overrides):
+    from hermes_cli.cli_agent_setup_mixin import CLIAgentSetupMixin
+
+    class Dummy(CLIAgentSetupMixin):
+        pass
+
+    dummy = Dummy()
+    dummy.api_key = "key"
+    dummy.base_url = "https://example.invalid"
+    dummy.provider = "openai-codex"
+    dummy.api_mode = "responses"
+    dummy.acp_command = None
+    dummy.acp_args = []
+    dummy.model = "gpt-5.5"
+    dummy.reasoning_config = None
+    dummy.service_tier = None
+    dummy.request_overrides = {}
+    dummy.request_router_config = _cfg(**router_overrides)
+    return dummy
+
+
+def test_practical_prompt_matrix_observes_expected_model_effort_and_payload():
+    cases = [
+        {
+            "name": "low/simple grammar",
+            "prompt": "corrige a gramática deste texto",
+            "router_overrides": {},
+            "expected_preset": "low_standard",
+            "expected_model": "gpt-5.5",
+            "expected_effort": "low",
+            "expected_service_tier": None,
+            "expected_request_overrides": {},
+            "expected_message_override": None,
+        },
+        {
+            "name": "normal SQL debug",
+            "prompt": "debug this SQL join and filter",
+            "router_overrides": {},
+            "expected_preset": "high_standard",
+            "expected_model": "gpt-5.5",
+            "expected_effort": "high",
+            "expected_service_tier": None,
+            "expected_request_overrides": {},
+            "expected_message_override": None,
+        },
+        {
+            "name": "architecture complex",
+            "prompt": "analyze the architecture and cached agent gateway parity risk",
+            "router_overrides": {},
+            "expected_preset": "xhigh_standard",
+            "expected_model": "gpt-5.5",
+            "expected_effort": "xhigh",
+            "expected_service_tier": None,
+            "expected_request_overrides": {},
+            "expected_message_override": None,
+        },
+        {
+            "name": "quick cheap route changes model",
+            "prompt": "quick fix, preciso rápido e barato",
+            "router_overrides": {},
+            "expected_preset": "xhigh_fast",
+            "expected_model": "gpt-5.4",
+            "expected_effort": "xhigh",
+            "expected_service_tier": None,
+            "expected_request_overrides": {},
+            "expected_message_override": None,
+        },
+        {
+            "name": "fast prefix strips API payload and changes model",
+            "prompt": "!fast refatora esse fluxo",
+            "router_overrides": {},
+            "expected_preset": "xhigh_fast",
+            "expected_model": "gpt-5.4",
+            "expected_effort": "xhigh",
+            "expected_service_tier": None,
+            "expected_request_overrides": {},
+            "expected_message_override": "refatora esse fluxo",
+        },
+        {
+            "name": "emergency without priority gate stays standard",
+            "prompt": "emergency production incident",
+            "router_overrides": {},
+            "expected_preset": "xhigh_standard",
+            "expected_model": "gpt-5.5",
+            "expected_effort": "xhigh",
+            "expected_service_tier": None,
+            "expected_request_overrides": {},
+            "expected_message_override": None,
+        },
+        {
+            "name": "emergency with priority gate sets priority tier",
+            "prompt": "emergency production incident",
+            "router_overrides": {"allow_auto_priority": True},
+            "expected_preset": "high_priority",
+            "expected_model": "gpt-5.5",
+            "expected_effort": "high",
+            "expected_service_tier": "priority",
+            "expected_request_overrides": {"service_tier": "priority"},
+            "expected_message_override": None,
+        },
+    ]
+
+    observed = []
+    for case in cases:
+        route = _dummy_cli_router(**case["router_overrides"])._resolve_turn_agent_config(case["prompt"])
+        decision = route["router_decision"]
+        used_effort = (route["reasoning_config"] or {}).get("effort")
+        row = {
+            "name": case["name"],
+            "expected_preset": case["expected_preset"],
+            "used_preset": decision.preset,
+            "expected_model": case["expected_model"],
+            "used_model": route["model"],
+            "expected_effort": case["expected_effort"],
+            "used_effort": used_effort,
+            "expected_service_tier": case["expected_service_tier"],
+            "used_service_tier": route["service_tier"],
+            "expected_request_overrides": case["expected_request_overrides"],
+            "used_request_overrides": route["request_overrides"],
+            "expected_message_override": case["expected_message_override"],
+            "used_message_override": route["message_override"],
+        }
+        observed.append(row)
+
+        assert decision.enabled, row
+        assert decision.preset == case["expected_preset"], row
+        assert route["model"] == case["expected_model"], row
+        assert route["signature"][0] == case["expected_model"], row
+        assert used_effort == case["expected_effort"], row
+        assert route["service_tier"] == case["expected_service_tier"], row
+        assert route["request_overrides"] == case["expected_request_overrides"], row
+        assert route["message_override"] == case["expected_message_override"], row
+
+    changed_model_cases = [row for row in observed if row["expected_model"] != "gpt-5.5"]
+    assert changed_model_cases, observed
+    assert all(row["used_model"] == row["expected_model"] for row in changed_model_cases), observed
